@@ -1,0 +1,10 @@
+
+streamlit
+joblib
+scikit-learn
+lightgbm
+nltk
+PyPDF2
+python-docx
+numpy
+pandas
