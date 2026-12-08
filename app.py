@@ -1,6 +1,8 @@
+import re
+from html import escape
+
 import streamlit as st
 import joblib
-import re
 import nltk
 from nltk.corpus import stopwords
 from nltk.stem import PorterStemmer
@@ -17,7 +19,9 @@ st.set_page_config(
 )
 
 # ---------------------------------------------------------------
-# NLP preprocessing (kept as-is so the saved model still loads)
+# NLP preprocessing
+# Keep these functions defined at module level: the saved model
+# may reference them when it is loaded.
 # ---------------------------------------------------------------
 nltk.download("stopwords", quiet=True)
 stop_words = set(stopwords.words("english"))
@@ -45,10 +49,60 @@ def load_model():
 
 model = load_model()
 
+
+# ---------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------
+def render_html(markup):
+    """Render HTML safely.
+
+    Streamlit's markdown treats lines indented by 4+ spaces as a code
+    block, which prints raw HTML. Stripping every line and joining them
+    avoids that completely.
+    """
+    flat = "".join(line.strip() for line in markup.splitlines())
+    st.markdown(flat, unsafe_allow_html=True)
+
+
+def extract_text(file):
+    file.seek(0)
+    name = file.name.lower()
+    text = ""
+
+    if name.endswith(".pdf"):
+        reader = PyPDF2.PdfReader(file)
+        for page in reader.pages:
+            text += (page.extract_text() or "") + "\n"
+
+    elif name.endswith(".docx"):
+        document = docx.Document(file)
+        text = "\n".join(p.text for p in document.paragraphs)
+
+    elif name.endswith(".txt"):
+        text = file.read().decode("utf-8", errors="ignore")
+
+    return text
+
+
+def top_predictions(model, text, k=3):
+    """Return [(label, probability)] if the model supports probabilities."""
+    if not hasattr(model, "predict_proba"):
+        return []
+    try:
+        probs = model.predict_proba([text])[0]
+        classes = getattr(model, "classes_", None)
+        if classes is None:
+            return []
+        ranked = sorted(zip(classes, probs), key=lambda x: x[1], reverse=True)
+        return [(str(c), float(p)) for c, p in ranked[:k]]
+    except Exception:
+        return []
+
+
 # ---------------------------------------------------------------
 # Styling
 # ---------------------------------------------------------------
-st.markdown(
+render_html(
     """
     <style>
     @import url('https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;700;800&family=Manrope:wght@400;500;600&display=swap');
@@ -71,36 +125,59 @@ st.markdown(
     #MainMenu, footer, header { visibility: hidden; }
     .block-container { padding-top: 2.5rem; max-width: 1100px; }
 
-    h1, h2, h3, .display {
-        font-family: 'Bricolage Grotesque', sans-serif !important;
-        color: var(--ink);
+    .hero h1 {
+        font-family: 'Bricolage Grotesque', sans-serif;
+        font-size: 2.8rem;
+        font-weight: 800;
         letter-spacing: -0.02em;
+        line-height: 1.1;
+        margin: 0 0 .5rem 0;
+        padding: 0;
+        color: var(--ink);
     }
-
-    .hero h1 { font-size: 2.8rem; font-weight: 800; margin: 0 0 .4rem 0; line-height: 1.1; }
-    .hero p  { font-size: 1.05rem; color: var(--muted); max-width: 560px; margin: 0 0 1.8rem 0; }
+    .hero p {
+        font-size: 1.05rem;
+        color: var(--muted);
+        max-width: 560px;
+        margin: 0 0 1.8rem 0;
+    }
 
     .panel {
         background: var(--card);
         border: 1px solid var(--line);
         border-radius: 14px;
         padding: 1.4rem 1.5rem;
+        color: var(--ink);
+    }
+    .panel h3 {
+        font-family: 'Bricolage Grotesque', sans-serif;
+        font-size: 1.3rem;
+        margin: 0 0 .6rem 0;
+        padding: 0;
+        color: var(--ink);
+    }
+    .section-title {
+        font-family: 'Bricolage Grotesque', sans-serif;
+        font-size: 1.25rem;
+        font-weight: 700;
+        margin: 1.6rem 0 .7rem 0;
+        color: var(--ink);
     }
 
-    /* The result "tab": the one memorable element on the page */
     .result {
         background: var(--ink);
-        color: #fff;
+        color: #ffffff;
         border-radius: 14px 14px 14px 0;
         padding: 1.6rem 1.8rem 1.8rem 1.8rem;
         position: relative;
-        margin-top: 1.6rem;
+        margin-top: 2rem;
     }
     .result .tab {
         position: absolute;
-        top: -1.6rem; left: 0;
+        top: -1.7rem;
+        left: 0;
         background: var(--ink);
-        color: #fff;
+        color: #ffffff;
         font-size: .85rem;
         font-weight: 600;
         padding: .35rem 1rem;
@@ -112,156 +189,183 @@ st.markdown(
         font-weight: 800;
         line-height: 1.1;
         letter-spacing: -0.02em;
+        color: #ffffff;
     }
-    .result .confidence { color: #b9c6e4; margin-top: .4rem; font-size: .95rem; }
+    .result .confidence { color: #b9c6e4; margin-top: .5rem; font-size: .95rem; }
 
-    .bar-row { margin: .75rem 0 0 0; }
-    .bar-label { display: flex; justify-content: space-between; font-size: .88rem; margin-bottom: .25rem; }
+    .bar-row { margin: 0 0 .9rem 0; }
+    .bar-row:last-child { margin-bottom: 0; }
+    .bar-label {
+        display: flex;
+        justify-content: space-between;
+        font-size: .9rem;
+        margin-bottom: .3rem;
+        color: var(--ink);
+    }
     .bar-track { background: var(--accent-soft); border-radius: 99px; height: 8px; overflow: hidden; }
-    .bar-fill  { background: var(--accent); height: 100%; border-radius: 99px; }
+    .bar-fill { background: var(--accent); height: 100%; border-radius: 99px; }
 
-    .stat { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: .8rem 1rem; }
-    .stat .n { font-family: 'Bricolage Grotesque', sans-serif; font-size: 1.5rem; font-weight: 700; }
+    .stat {
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: .8rem 1rem;
+    }
+    .stat .n {
+        font-family: 'Bricolage Grotesque', sans-serif;
+        font-size: 1.5rem;
+        font-weight: 700;
+        color: var(--ink);
+    }
     .stat .l { color: var(--muted); font-size: .82rem; }
 
-    .hint { color: var(--muted); font-size: .95rem; line-height: 1.6; }
+    .hint { color: var(--muted); font-size: .95rem; line-height: 1.6; margin: 0; }
     .hint b { color: var(--ink); }
+    .spacer { height: .9rem; }
 
+    [data-testid="stFileUploader"] label,
+    [data-testid="stFileUploader"] label p { color: var(--ink); font-weight: 600; }
     [data-testid="stFileUploader"] section {
         background: var(--card);
         border: 1.5px dashed var(--accent);
         border-radius: 14px;
         padding: 1.4rem;
     }
-    [data-testid="stFileUploader"] button {
-        background: var(--accent); color: #fff; border: none; border-radius: 8px;
+    [data-testid="stFileUploader"] section,
+    [data-testid="stFileUploader"] section span,
+    [data-testid="stFileUploader"] section small { color: var(--ink); }
+    [data-testid="stFileUploader"] button,
+    [data-testid="stFileUploader"] button * {
+        background: var(--accent);
+        color: #ffffff;
+        border: none;
+        border-radius: 8px;
     }
-    .stButton > button {
-        background: var(--accent); color: #fff; border: none;
-        border-radius: 10px; font-weight: 600; padding: .6rem 1.4rem;
+    [data-testid="stFileUploader"] button:focus-visible {
+        outline: 3px solid #93b4ff;
+        outline-offset: 2px;
     }
-    .stButton > button:hover { background: #1e40af; color: #fff; }
-    .stButton > button:focus-visible,
-    [data-testid="stFileUploader"] button:focus-visible { outline: 3px solid #93b4ff; outline-offset: 2px; }
+
+    [data-testid="stExpander"] {
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+    }
+    [data-testid="stExpander"] summary,
+    [data-testid="stExpander"] summary * { color: var(--ink); }
+    [data-testid="stExpander"] pre,
+    [data-testid="stExpander"] code { color: var(--ink); background: var(--paper); }
     </style>
-    """,
-    unsafe_allow_html=True,
+    """
 )
-
-# ---------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------
-def extract_text(file):
-    name = file.name.lower()
-    text = ""
-    if name.endswith(".pdf"):
-        reader = PyPDF2.PdfReader(file)
-        for page in reader.pages:
-            text += (page.extract_text() or "") + "\n"
-    elif name.endswith(".docx"):
-        document = docx.Document(file)
-        text = "\n".join(p.text for p in document.paragraphs)
-    elif name.endswith(".txt"):
-        text = file.read().decode("utf-8", errors="ignore")
-    return text
-
-
-def top_predictions(model, text, k=3):
-    """Return [(label, probability)] if the model supports probabilities."""
-    if not hasattr(model, "predict_proba"):
-        return []
-    try:
-        probs = model.predict_proba([text])[0]
-        classes = getattr(model, "classes_", None)
-        if classes is None:
-            return []
-        ranked = sorted(zip(classes, probs), key=lambda x: x[1], reverse=True)
-        return [(str(c), float(p)) for c, p in ranked[:k]]
-    except Exception:
-        return []
-
 
 # ---------------------------------------------------------------
 # Header
 # ---------------------------------------------------------------
-st.markdown(
+render_html(
     """
     <div class="hero">
         <h1>Find out which job category your resume fits</h1>
         <p>Upload a resume and the model will tell you the role it matches best,
         along with the next closest options.</p>
     </div>
-    """,
-    unsafe_allow_html=True,
+    """
 )
+
+# ---------------------------------------------------------------
+# State for this run
+# ---------------------------------------------------------------
+text = ""
+label = None
+top = []
+error_message = None
 
 left, right = st.columns([5, 6], gap="large")
 
 # ---------------------------------------------------------------
-# Left: upload
+# Left column: upload, file info, classification
 # ---------------------------------------------------------------
 with left:
     uploaded_file = st.file_uploader(
-        "Drop your resume here",
+        "Upload your resume",
         type=["pdf", "docx", "txt"],
         help="Supported formats: PDF, DOCX, TXT",
     )
 
-    st.markdown(
+    render_html(
         """
-        <p class="hint">
-        <b>Tip:</b> Text-based PDFs work best. Scanned images of a resume
-        can't be read, so export a fresh PDF from Word or Google Docs if
-        extraction fails.
-        </p>
-        """,
-        unsafe_allow_html=True,
+        <p class="hint"><b>Tip:</b> Text-based PDFs work best. A scanned image of a
+        resume can't be read, so export a fresh PDF from Word or Google Docs if
+        extraction fails.</p>
+        """
     )
 
-    text = ""
     if uploaded_file:
-        with st.spinner("Reading your resume..."):
+        with st.spinner("Reading and classifying your resume..."):
             try:
                 text = extract_text(uploaded_file)
             except Exception as e:
-                st.error(f"Couldn't open this file: {e}")
+                error_message = f"We couldn't open this file: {e}"
 
-        if text.strip():
+            if not error_message and text.strip():
+                try:
+                    prediction = model.predict([text])
+                    label = str(prediction[0])
+                    top = top_predictions(model, text)
+                except Exception as e:
+                    error_message = f"The model couldn't classify this resume: {e}"
+
+        if text.strip() and not error_message:
+            render_html('<div class="spacer"></div>')
             c1, c2 = st.columns(2)
-            c1.markdown(
-                f'<div class="stat"><div class="n">{len(text.split()):,}</div>'
-                f'<div class="l">Words found</div></div>',
-                unsafe_allow_html=True,
-            )
-            ext = uploaded_file.name.rsplit(".", 1)[-1].upper()
-            c2.markdown(
-                f'<div class="stat"><div class="n">{ext}</div>'
-                f'<div class="l">File type</div></div>',
-                unsafe_allow_html=True,
-            )
+
+            with c1:
+                render_html(
+                    f"""
+                    <div class="stat">
+                        <div class="n">{len(text.split()):,}</div>
+                        <div class="l">Words found</div>
+                    </div>
+                    """
+                )
+            with c2:
+                ext = escape(uploaded_file.name.rsplit(".", 1)[-1].upper())
+                render_html(
+                    f"""
+                    <div class="stat">
+                        <div class="n">{ext}</div>
+                        <div class="l">File type</div>
+                    </div>
+                    """
+                )
+
+            render_html('<div class="spacer"></div>')
             with st.expander("Preview extracted text"):
-                st.text(text[:3000] + ("..." if len(text) > 3000 else ""))
+                preview = text[:3000] + ("..." if len(text) > 3000 else "")
+                st.text(preview)
 
 # ---------------------------------------------------------------
-# Right: result
+# Right column: result
 # ---------------------------------------------------------------
 with right:
     if not uploaded_file:
-        st.markdown(
+        render_html(
             """
             <div class="panel">
-                <h3 style="margin-top:0">How it works</h3>
+                <h3>How it works</h3>
                 <p class="hint">
-                1. Upload your resume as a PDF, Word file, or text file.<br>
-                2. We pull out the text and run it through the classifier.<br>
-                3. You get the best-matching job category and how confident
-                the model is.
+                    1. Upload your resume as a PDF, Word file, or text file.<br>
+                    2. We pull out the text and run it through the classifier.<br>
+                    3. You get the best-matching job category and how confident the model is.
                 </p>
-                <p class="hint" style="margin-bottom:0">Your file is processed in this session only.</p>
+                <div class="spacer"></div>
+                <p class="hint">Your file is processed in this session only.</p>
             </div>
-            """,
-            unsafe_allow_html=True,
+            """
         )
+
+    elif error_message:
+        st.error(error_message)
 
     elif not text.strip():
         st.error(
@@ -269,53 +373,33 @@ with right:
             "document, upload a text-based PDF or a DOCX instead."
         )
 
-    else:
-        analyze = st.button("Classify resume")
-
-        if analyze:
-            with st.spinner("Classifying..."):
-                prediction = model.predict([text])
-                label = str(prediction[0])
-                top = top_predictions(model, text)
-
-            confidence_line = ""
-            if top and top[0][0] == label:
-                confidence_line = (
-                    f'<div class="confidence">Model confidence: {top[0][1]*100:.0f}%</div>'
-                )
-
-            st.markdown(
-                f"""
-                <div class="result">
-                    <div class="tab">Best match</div>
-                    <div class="category">{label}</div>
-                    {confidence_line}
-                </div>
-                """,
-                unsafe_allow_html=True,
+    elif label is not None:
+        confidence_html = ""
+        if top and top[0][0] == label:
+            confidence_html = (
+                f'<div class="confidence">Model confidence: {top[0][1] * 100:.0f}%</div>'
             )
 
-            if len(top) > 1:
-                st.markdown("<br>", unsafe_allow_html=True)
-                st.markdown("#### Closest categories")
-                bars = ""
-                for cls, p in top:
-                    bars += f"""
-                    <div class="bar-row">
-                        <div class="bar-label"><span>{cls}</span><span>{p*100:.0f}%</span></div>
-                        <div class="bar-track"><div class="bar-fill" style="width:{p*100:.0f}%"></div></div>
-                    </div>
-                    """
-                st.markdown(f'<div class="panel">{bars}</div>', unsafe_allow_html=True)
-        else:
-            st.markdown(
-                """
-                <div class="panel">
-                    <h3 style="margin-top:0">Ready to go</h3>
-                    <p class="hint" style="margin-bottom:0">
-                    Your resume is loaded. Select <b>Classify resume</b> to see the result.
-                    </p>
-                </div>
-                """,
-                unsafe_allow_html=True,
+        render_html(
+            f"""
+            <div class="result">
+                <div class="tab">Best match</div>
+                <div class="category">{escape(label)}</div>
+                {confidence_html}
+            </div>
+            """
+        )
+
+        # Only show categories the model gives at least 1% to
+        shown = [(c, p) for c, p in top if p >= 0.01]
+
+        if len(shown) > 1:
+            rows = "".join(
+                f'<div class="bar-row">'
+                f'<div class="bar-label"><span>{escape(c)}</span><span>{p * 100:.0f}%</span></div>'
+                f'<div class="bar-track"><div class="bar-fill" style="width:{p * 100:.0f}%"></div></div>'
+                f"</div>"
+                for c, p in shown
             )
+            render_html('<div class="section-title">Closest categories</div>')
+            render_html(f'<div class="panel">{rows}</div>')
