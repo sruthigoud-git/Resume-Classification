@@ -102,8 +102,10 @@ STATIC_CSS = """
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
 
 html, body, .stApp, [class*="css"] { font-family: 'Inter', system-ui, sans-serif; }
-.stApp { background: var(--bg); color: var(--ink); }
-header[data-testid="stHeader"] { background: transparent; }
+.stApp, [data-testid="stAppViewContainer"], [data-testid="stMain"], section.main, .main {
+    background: var(--bg) !important; color: var(--ink) !important;
+}
+header[data-testid="stHeader"] { background: transparent !important; }
 [data-testid="stToolbar"], #MainMenu, footer { visibility: hidden; }
 
 .block-container { max-width: 1080px; padding-top: 1.6rem; padding-bottom: 4rem; }
@@ -216,18 +218,35 @@ def extract_text(uploaded_file):
 
 
 def top_predictions(model, text, k=3):
-    """Return [(label, probability)] if the model supports probabilities, else None."""
-    if not hasattr(model, "predict_proba"):
-        return None
+    """Return ([(label, score)], kind) or (None, None).
+
+    kind is "confidence" when the model gives probabilities, or "relative"
+    when scores are derived from decision_function (e.g. LinearSVC).
+    """
+    classes = getattr(model, "classes_", None)
+    if classes is None:
+        return None, None
+
     try:
-        probs = model.predict_proba([text])[0]
-        classes = getattr(model, "classes_", None)
-        if classes is None:
-            return None
-        order = np.argsort(probs)[::-1][:k]
-        return [(str(classes[i]), float(probs[i])) for i in order]
+        if hasattr(model, "predict_proba"):
+            scores = np.asarray(model.predict_proba([text])[0], dtype=float)
+            kind = "confidence"
+        elif hasattr(model, "decision_function"):
+            raw = np.asarray(model.decision_function([text]), dtype=float)
+            if raw.ndim == 1:  # binary classifier
+                raw = np.array([-raw[0], raw[0]])
+            else:
+                raw = raw[0]
+            exp = np.exp(raw - raw.max())
+            scores = exp / exp.sum()
+            kind = "relative"
+        else:
+            return None, None
+
+        order = np.argsort(scores)[::-1][:k]
+        return [(str(classes[i]), float(scores[i])) for i in order], kind
     except Exception:
-        return None
+        return None, None
 
 
 # ---------------------------------------------------------------------------
@@ -289,7 +308,7 @@ with right:
         else:
             with st.spinner("Classifying..."):
                 prediction = str(model.predict([text])[0])
-                top = top_predictions(model, text)
+                top, kind = top_predictions(model, text)
 
             out = (
                 '<span class="pill">Predicted category</span>'
@@ -297,9 +316,8 @@ with right:
             )
 
             if top:
-                out += (
-                    f'<div class="result-conf">Model confidence: <b>{top[0][1] * 100:.0f}%</b></div>'
-                )
+                label_text = "Model confidence" if kind == "confidence" else "Relative match strength"
+                out += f'<div class="result-conf">{label_text}: <b>{top[0][1] * 100:.0f}%</b></div>'
                 if show_breakdown:
                     for i, (label, p) in enumerate(top):
                         dim = "" if i == 0 else " dim"
@@ -308,6 +326,8 @@ with right:
                             f"<span>{p * 100:.0f}%</span></div>"
                             f'<div class="bar{dim}"><div style="width:{p * 100:.1f}%"></div></div>'
                         )
+            elif show_breakdown:
+                out += '<div class="result-conf">This model does not provide match scores.</div>'
 
             ext = uploaded_file.name.rsplit(".", 1)[-1].upper()
             out += (
