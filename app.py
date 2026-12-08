@@ -1,96 +1,85 @@
-import html
-import re
+left, right = st.columns(2, gap="large")
 
-import joblib
-import nltk
-import numpy as np
-import PyPDF2
-import docx
-import streamlit as st
-from nltk.corpus import stopwords
-from nltk.stem import PorterStemmer
+with left:
+    with st.container():
+        st.markdown('<span class="card-marker"></span>', unsafe_allow_html=True)
+        st.markdown('<p class="card-title">01 &nbsp; Upload your resume</p>', unsafe_allow_html=True)
+        uploaded_file = st.file_uploader(
+            "Choose a resume file",
+            type=["pdf", "docx", "txt"],
+            label_visibility="collapsed",
+            help="Supported formats: PDF, DOCX and TXT.",
+        )
+        st.markdown('<p class="card-note">Supported formats: PDF, DOCX and TXT. Use a text-based PDF for best results.</p>', unsafe_allow_html=True)
+        show_matches = st.toggle("Show top category matches", value=True)
+        show_preview = st.toggle("Show extracted resume text", value=False)
 
-# ---------------------------------------------------------------------------
-# Page setup
-# ---------------------------------------------------------------------------
-st.set_page_config(
-    page_title="AI Resume Classifier",
-    page_icon="📄",
-    layout="wide",
-    initial_sidebar_state="collapsed",
+resume_text = ""
+if uploaded_file is not None:
+    try:
+        with st.spinner("Extracting resume text..."):
+            resume_text = extract_text(uploaded_file)
+    except Exception as exc:
+        st.error(f"Unable to read this file: {exc}")
+
+with right:
+    with st.container():
+        st.markdown('<span class="card-marker"></span>', unsafe_allow_html=True)
+        st.markdown('<p class="card-title">02 &nbsp; Classification result</p>', unsafe_allow_html=True)
+
+        if uploaded_file is None:
+            st.markdown('<div class="empty">Your predicted job category will appear here after you upload a resume.</div>', unsafe_allow_html=True)
+        elif not resume_text.strip():
+            st.warning("No readable text was found. If this is a scanned PDF, try a text-based PDF or DOCX file.")
+        else:
+            try:
+                with st.spinner("Analysing resume..."):
+                    predicted_category = str(model.predict([resume_text])[0])
+                    matches, score_label = get_top_matches(model, resume_text)
+
+                result_html = (
+                    '<span class="pill">Predicted job category</span>'
+                    f'<div class="result-category">{html.escape(predicted_category)}</div>'
+                )
+
+                if matches:
+                    result_html += f'<div class="result-conf">{html.escape(score_label)}: <b>{matches[0][1] * 100:.1f}%</b></div>'
+                    if show_matches:
+                        for index, (category, score) in enumerate(matches):
+                            bar_class = "" if index == 0 else " dim"
+                            result_html += (
+                                f'<div class="conf-row"><span>{html.escape(category)}</span>'
+                                f'<span>{score * 100:.1f}%</span></div>'
+                                f'<div class="bar{bar_class}"><div style="width:{score * 100:.1f}%"></div></div>'
+                            )
+                elif show_matches:
+                    result_html += '<div class="result-conf">The selected model does not provide category scores.</div>'
+
+                extension = uploaded_file.name.rsplit(".", 1)[-1].upper()
+                result_html += (
+                    '<div class="stats">'
+                    f'<div class="stat"><b>{len(resume_text.split()):,}</b><span>Words extracted</span></div>'
+                    f'<div class="stat"><b>{extension}</b><span>File format</span></div>'
+                    '</div>'
+                )
+                st.markdown(result_html, unsafe_allow_html=True)
+            except Exception as exc:
+                st.error("Classification failed. Please check that the deployed model matches the preprocessing functions in this app.")
+                st.exception(exc)
+
+if uploaded_file is not None and resume_text.strip() and show_preview:
+    with st.expander("Preview extracted resume text", expanded=True):
+        st.text(resume_text[:3000] + ("..." if len(resume_text) > 3000 else ""))
+
+st.markdown(
+    """
+    <div class="info-grid">
+        <div class="info-item"><b>01 &nbsp; Read</b><span>Extracts text from PDF, Word and plain-text resumes.</span></div>
+        <div class="info-item"><b>02 &nbsp; Process</b><span>Applies the same text-cleaning steps used by the trained NLP pipeline.</span></div>
+        <div class="info-item"><b>03 &nbsp; Classify</b><span>Predicts the resume category using your trained machine-learning model.</span></div>
+    </div>
+    """,
+    unsafe_allow_html=True,
 )
 
-# ---------------------------------------------------------------------------
-# NLP functions: keep these names and logic consistent with the training
-# notebook because the saved pipeline uses preprocess_documents.
-# ---------------------------------------------------------------------------
-nltk.download("stopwords", quiet=True)
-stop_words = set(stopwords.words("english"))
-stemmer = PorterStemmer()
-
-
-def preprocess_resume(text):
-    text = text.lower()
-    text = re.sub(r"[^a-zA-Z\s]", " ", text)
-    text = re.sub(r"\s+", " ", text).strip()
-    words = text.split()
-    words = [word for word in words if word not in stop_words]
-    stemmed_words = [stemmer.stem(word) for word in words]
-    return " ".join(stemmed_words)
-
-
-def preprocess_documents(texts):
-    return [preprocess_resume(text) for text in texts]
-
-
-@st.cache_resource(show_spinner=False)
-def load_model():
-    return joblib.load("resume_classifier.pkl")
-
-
-# ---------------------------------------------------------------------------
-# Theme
-# ---------------------------------------------------------------------------
-brand_col, toggle_col = st.columns([5, 1.4], vertical_alignment="center")
-with brand_col:
-    st.markdown(
-        """
-        <div class="brand">
-            <div class="brand-mark">📄</div>
-            <span class="brand-name">TalentLens <span>AI</span></span>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-with toggle_col:
-    dark = st.toggle("Dark mode", key="dark_mode", value=False)
-
-if dark:
-    theme = {
-        "bg": "#0B1220", "card": "#121D30", "ink": "#E8EEF8",
-        "muted": "#9AAAC0", "line": "#26354D", "accent": "#6EA8FE",
-        "accent_soft": "#1B3152", "drop": "#101B2D",
-        "on_accent": "#08111F", "shadow": "0 8px 24px rgba(0,0,0,.18)",
-    }
-else:
-    theme = {
-        "bg": "#F4F7FB", "card": "#FFFFFF", "ink": "#142033",
-        "muted": "#64748B", "line": "#E2E8F0", "accent": "#2457D6",
-        "accent_soft": "#EAF1FF", "drop": "#F8FAFF",
-        "on_accent": "#FFFFFF", "shadow": "0 8px 24px rgba(20,32,51,.05)",
-    }
-
-root_vars = ":root {" + "".join(
-    f"--{key.replace('_', '-')}: {value};" for key, value in theme.items()
-) + "}"
-
-CSS = """
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
-html, body, [class*="css"] { font-family: Inter, system-ui, sans-serif; }
-.stApp, [data-testid="stAppViewContainer"], [data-testid="stMain"] {
-    background: var(--bg) !important; color: var(--ink) !important;
-}
-header[data-testid="stHeader"] { background: transparent !important; }
-#MainMenu, footer { visibility: hidden; }
-.block-container { max-width: 1120px; padding-top: 1.5rem; padding-bottom: 4rem; }
+st.caption("Resume classification is an automated prediction and should be reviewed by a human before making hiring decisions.")
